@@ -1,39 +1,40 @@
-name: Build APK
+name: Build driving sim
 on: [push, workflow_dispatch]
 jobs:
   apk:
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: 17
+        with: { distribution: temurin, java-version: 17 }
       - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: "8.7"
+        with: { gradle-version: "8.7" }
       - name: Write the game
         run: |
-          mkdir -p app/src/main/java/com/game/dodge app/src/main/assets
+          A=app/src/main/assets
+          mkdir -p app/src/main/java/com/game/drive $A
+          cp "$(ls *.glb | head -n1)" $A/car.glb
+          npm pack three@0.160.0 && tar xzf three-0.160.0.tgz
+          cp package/build/three.module.js $A/ && cp -r package/examples/jsm $A/jsm
 
           cat > settings.gradle <<'EOF'
           pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
           dependencyResolutionManagement { repositories { google(); mavenCentral() } }
           include ':app'
           EOF
-
           cat > app/build.gradle <<'EOF'
           plugins { id 'com.android.application' version '8.5.2' }
           android {
-              namespace 'com.game.dodge'
+              namespace 'com.game.drive'
               compileSdk 34
-              defaultConfig { applicationId 'com.game.dodge'; minSdk 24; targetSdk 34; versionCode 1; versionName '1.0' }
+              defaultConfig { applicationId 'com.game.drive'; minSdk 26; targetSdk 34; versionCode 1; versionName '1.0' }
           }
           EOF
-
           cat > app/src/main/AndroidManifest.xml <<'EOF'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-            <application android:label="Block Dodge" android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
-              <activity android:name=".MainActivity" android:exported="true" android:screenOrientation="portrait">
+            <uses-permission android:name="android.permission.INTERNET"/>
+            <application android:label="Open Drive" android:largeHeap="true" android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
+              <activity android:name=".MainActivity" android:exported="true" android:screenOrientation="sensorLandscape" android:configChanges="orientation|screenSize|keyboardHidden">
                 <intent-filter>
                   <action android:name="android.intent.action.MAIN"/>
                   <category android:name="android.intent.category.LAUNCHER"/>
@@ -42,60 +43,192 @@ jobs:
             </application>
           </manifest>
           EOF
-
-          cat > app/src/main/java/com/game/dodge/MainActivity.java <<'EOF'
-          package com.game.dodge;
+          cat > app/src/main/java/com/game/drive/MainActivity.java <<'EOF'
+          package com.game.drive;
           import android.app.Activity;
           import android.os.Bundle;
-          import android.webkit.WebView;
+          import android.webkit.*;
           public class MainActivity extends Activity {
               @Override protected void onCreate(Bundle b) {
                   super.onCreate(b);
                   WebView w = new WebView(this);
                   w.getSettings().setJavaScriptEnabled(true);
-                  w.loadUrl("file:///android_asset/index.html");
+                  w.setWebViewClient(new WebViewClient() {
+                      @Override public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) {
+                          if (!"app.local".equals(r.getUrl().getHost())) return null;
+                          String p = r.getUrl().getPath().substring(1);
+                          String type = p.endsWith(".js") ? "text/javascript" : p.endsWith(".html") ? "text/html" : "application/octet-stream";
+                          try { return new WebResourceResponse(type, null, getAssets().open(p)); }
+                          catch (Exception e) { return null; }
+                      }
+                  });
                   setContentView(w);
+                  w.loadUrl("https://app.local/index.html");
+              }
+              @Override public void onWindowFocusChanged(boolean f) {
+                  super.onWindowFocusChanged(f);
+                  getWindow().getDecorView().setSystemUiVisibility(5894);
               }
           }
           EOF
+          cat > $A/index.html <<'EOF'
+          <!doctype html><meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+          <style>
+          body{margin:0;overflow:hidden;touch-action:none;user-select:none;font:bold 20px sans-serif;color:#fff}
+          b{position:fixed;width:84px;height:84px;border-radius:50%;background:#0006;border:2px solid #fff8;display:grid;place-items:center}
+          #hud{position:fixed;top:12px;width:100%;text-align:center;text-shadow:0 1px 4px #000}
+          </style>
+          <div id="hud">Loading your Tiguan...</div>
+          <b id="L" style="left:20px;bottom:24px">◀</b><b id="R" style="left:124px;bottom:24px">▶</b>
+          <b id="G" style="right:20px;bottom:24px">Gas</b><b id="B" style="right:124px;bottom:24px">Brake</b>
+          <b id="C" style="right:20px;top:16px;width:64px;height:64px">Cam</b>
+          <script type="importmap">{"imports":{"three":"./three.module.js"}}</script>
+          <script type="module">
+          import * as T from 'three';
+          import {GLTFLoader} from './jsm/loaders/GLTFLoader.js';
+          import {Sky} from './jsm/objects/Sky.js';
+          const $=id=>document.getElementById(id);
+          const ren=new T.WebGLRenderer({antialias:true});
+          ren.setPixelRatio(Math.min(devicePixelRatio,1.5));ren.setSize(innerWidth,innerHeight);
+          ren.toneMapping=T.ACESFilmicToneMapping;ren.toneMappingExposure=0.6;
+          ren.shadowMap.enabled=true;ren.shadowMap.type=T.PCFSoftShadowMap;
+          document.body.prepend(ren.domElement);
+          const scene=new T.Scene(),cam=new T.PerspectiveCamera(62,innerWidth/innerHeight,0.3,3000);
+          scene.fog=new T.Fog(0xb8c8d8,200,900);
+          const sunDir=new T.Vector3(0.5,0.6,0.35).normalize();
+          const sky=new Sky();sky.scale.setScalar(2000);
+          sky.material.uniforms.sunPosition.value.copy(sunDir);
+          sky.material.uniforms.turbidity.value=4;
+          const envScene=new T.Scene();envScene.add(sky);
+          scene.environment=new T.PMREMGenerator(ren).fromScene(envScene,0,1,3000).texture;
+          scene.add(sky);
+          const sun=new T.DirectionalLight(0xfff0d8,3);sun.castShadow=true;
+          sun.shadow.mapSize.set(1024,1024);sun.shadow.bias=-0.0005;
+          Object.assign(sun.shadow.camera,{left:-30,right:30,top:30,bottom:-30,far:200});
+          scene.add(sun,sun.target,new T.HemisphereLight(0xbcd4ff,0x55503c,0.8));
 
-          cat > app/src/main/assets/index.html <<'EOF'
-          <meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
-          <body style="margin:0;overflow:hidden;touch-action:none"><canvas id="c"></canvas>
-          <script>
-          const c=document.getElementById('c'),g=c.getContext('2d');
-          let W,H,x,blocks,score,best=0,over=true,t=0,last=0;
-          function size(){W=c.width=innerWidth;H=c.height=innerHeight;x=W/2}
-          function start(){blocks=[];score=0;t=0;over=false}
-          function move(e){x=e.touches[0].clientX}
-          addEventListener('touchstart',e=>{if(over)start();move(e)});
-          addEventListener('touchmove',move);
-          addEventListener('resize',size);
-          function loop(now){
-            const d=Math.min((now-last)/1000,0.05);last=now;
-            g.fillStyle='#123c4a';g.fillRect(0,0,W,H);
-            const y=H-110;
-            if(!over){
-              score+=d;t-=d;
-              if(t<0){t=Math.max(0.22,0.7-score/80);blocks.push({x:Math.random()*(W-50),y:-50})}
-              for(const b of blocks){
-                b.y+=(260+score*9)*d;
-                if(b.y+50>y-18&&b.y<y+18&&x+18>b.x&&x-18<b.x+50){over=true;best=Math.max(best,score)}
-              }
-              blocks=blocks.filter(b=>b.y<H);
-            }
-            g.fillStyle='#ff7a59';for(const b of blocks||[])g.fillRect(b.x,b.y,50,50);
-            g.fillStyle='#ffe66d';g.beginPath();g.arc(x,y,20,0,7);g.fill();
-            g.fillStyle='#fff';g.textAlign='center';g.font='bold 32px sans-serif';
-            g.fillText(Math.floor(score||0),W/2,60);
-            if(over){g.fillText('Tap to play',W/2,H/2);g.font='20px sans-serif';g.fillText('Drag to dodge. Best: '+Math.floor(best),W/2,H/2+40)}
-            requestAnimationFrame(loop);
+          function tex(size,draw,rx,ry){
+            const c=document.createElement('canvas');c.width=c.height=size;draw(c.getContext('2d'),size);
+            const t=new T.CanvasTexture(c);t.colorSpace=T.SRGBColorSpace;t.wrapS=t.wrapT=T.RepeatWrapping;
+            t.repeat.set(rx,ry);t.anisotropy=8;return t;
           }
-          size();requestAnimationFrame(loop);
+          const ground=new T.Mesh(new T.PlaneGeometry(1920,1920),new T.MeshStandardMaterial({roughness:0.9,map:tex(1024,(g,s)=>{
+            const m=s/120;
+            const noise=(x,y,w,h,base,n)=>{g.fillStyle=base;g.fillRect(x,y,w,h);for(let i=0;i<n;i++){g.fillStyle=Math.random()<.5?'#ffffff18':'#00000025';g.fillRect(x+Math.random()*w,y+Math.random()*h,2,2)}};
+            noise(0,0,s,s,'#566b35',30000);
+            for(const [a,w,col] of [[10,'','#9a978f'],[7,'','#3b3d40']]){
+              for(const p of [0,s-a*m]){noise(p,0,a*m,s,col,4000);noise(0,p,s,a*m,col,4000)}
+            }
+            g.fillStyle='#e8e4d8';
+            for(let y=12*m;y<s-12*m;y+=8*m){for(const p of [0,s-2]){g.fillRect(p,y,2,4*m);g.fillRect(y,p,4*m,2)}}
+          },16,16)}));
+          ground.rotation.x=-Math.PI/2;ground.receiveShadow=true;scene.add(ground);
+
+          const solids=[],dummy=new T.Object3D();
+          function instances(geo,mat,list){
+            const m=new T.InstancedMesh(geo,mat,list.length);
+            list.forEach((p,i)=>{dummy.position.set(p[0],p[1],p[2]);dummy.scale.set(p[3],p[4],p[5]);dummy.updateMatrix();m.setMatrixAt(i,dummy.matrix)});
+            m.castShadow=m.receiveShadow=true;scene.add(m);
+          }
+          const towers=[[],[],[]],trunks=[],crowns=[];
+          for(let i=-8;i<8;i++)for(let k=-8;k<8;k++){
+            const cx=i*120+60,cz=k*120+60;
+            if(Math.hypot(cx,cz)<480){
+              for(const dx of [-25,25])for(const dz of [-25,25]){
+                const h=10+Math.random()*(Math.hypot(cx,cz)<200?60:20),w=26+Math.random()*12;
+                towers[Math.random()*3|0].push([cx+dx,h/2,cz+dz,w,h,w]);solids.push([cx+dx,cz+dz,w/2]);
+              }
+            }else for(let n=0;n<14;n++){
+              const x=cx+(Math.random()-.5)*92,z=cz+(Math.random()-.5)*92,s=.8+Math.random();
+              trunks.push([x,2*s,z,s,s,s]);crowns.push([x,5.5*s,z,s,s*1.2,s]);solids.push([x,z,.5*s]);
+            }
+          }
+          ['#8d8a85','#a9785c','#66788a'].forEach((col,i)=>instances(new T.BoxGeometry(1,1,1),new T.MeshStandardMaterial({roughness:.45,metalness:.3,map:tex(256,(g,s)=>{
+            g.fillStyle=col;g.fillRect(0,0,s,s);
+            for(let x=8;x<s;x+=32)for(let y=8;y<s;y+=32){g.fillStyle=Math.random()<.15?'#d9c58a':'#1d2b3a';g.fillRect(x,y,18,20)}
+          },2,3)}),towers[i]));
+          instances(new T.CylinderGeometry(.3,.45,4,6),new T.MeshStandardMaterial({color:0x4a3625}),trunks);
+          instances(new T.IcosahedronGeometry(2.6,1),new T.MeshStandardMaterial({color:0x36551f,flatShading:true}),crowns);
+
+          const car=new T.Group(),wheels=[];scene.add(car);
+          new GLTFLoader().load('car.glb',gltf=>{
+            const model=gltf.scene;model.updateMatrixWorld(true);
+            let box=new T.Box3().setFromObject(model);const size=box.getSize(new T.Vector3());
+            const holder=new T.Group();holder.add(model);
+            holder.scale.setScalar(4.73/Math.max(size.x,size.z));
+            if(size.x>size.z)holder.rotation.y=Math.PI/2;
+            holder.updateMatrixWorld(true);
+            let head=null;model.traverse(o=>{if(!head&&/headlight/i.test(o.name))head=new T.Box3().setFromObject(o).getCenter(new T.Vector3())});
+            if(head&&head.z<0)holder.rotation.y+=Math.PI;
+            holder.updateMatrixWorld(true);box.setFromObject(holder);
+            const c=box.getCenter(new T.Vector3());holder.position.set(-c.x,-box.min.y,-c.z);
+            holder.updateMatrixWorld(true);
+            const tyres=[];
+            model.traverse(o=>{if(o.isMesh){o.castShadow=true;if(/_wheel_/i.test(o.name+o.parent.name))tyres.push(o)}});
+            for(const o of tyres){
+              const g=o.geometry.index?o.geometry.toNonIndexed():o.geometry.clone();g.applyMatrix4(o.matrixWorld);
+              const p=g.attributes.position,parts=[[],[],[],[]];
+              for(let i=0;i<p.count;i+=3){
+                const x=p.getX(i)+p.getX(i+1)+p.getX(i+2),z=p.getZ(i)+p.getZ(i+1)+p.getZ(i+2);
+                parts[(x>0?1:0)+(z>0?2:0)].push(i,i+1,i+2);
+              }
+              parts.forEach((ids,n)=>{
+                if(!ids.length)return;
+                const q=new T.BufferGeometry();
+                for(const [name,a] of Object.entries(g.attributes)){
+                  const d=new Float32Array(ids.length*a.itemSize);
+                  ids.forEach((id,j)=>{for(let k=0;k<a.itemSize;k++)d[j*a.itemSize+k]=a.getComponent(id,k)});
+                  q.setAttribute(name,new T.BufferAttribute(d,a.itemSize));
+                }
+                q.computeBoundingBox();const mid=q.boundingBox.getCenter(new T.Vector3());
+                q.translate(-mid.x,-mid.y,-mid.z);
+                const w=new T.Mesh(q,o.material);w.position.copy(mid);w.rotation.order='YXZ';w.castShadow=true;
+                car.add(w);wheels.push({w,front:n>1});
+              });
+              o.visible=false;
+            }
+            car.add(holder);$('hud').textContent='';
+          },undefined,e=>$('hud').textContent='Car failed to load: '+e.message);
+
+          const held={};let view=0;
+          for(const id of 'LRGB'){
+            const el=$(id);
+            el.onpointerdown=e=>{el.setPointerCapture(e.pointerId);held[id]=1};
+            el.onpointerup=el.onpointercancel=()=>held[id]=0;
+          }
+          $('C').onpointerdown=()=>view=(view+1)%3;
+          addEventListener('resize',()=>{ren.setSize(innerWidth,innerHeight);cam.aspect=innerWidth/innerHeight;cam.updateProjectionMatrix()});
+
+          let v=0,h=0,steer=0,last=performance.now();
+          car.position.set(-3.5,0,10);
+          const want=new T.Vector3();cam.position.set(-3.5,3,2);
+          ren.setAnimationLoop(now=>{
+            const d=Math.min((now-last)/1000,.05);last=now;
+            if(held.G)v+=(v<0?14:9*(1-v/60))*d;
+            if(held.B)v-=(v>0?16:4)*d;
+            if(!held.G&&!held.B)v-=Math.sign(v)*Math.min(Math.abs(v),2*d);
+            v=Math.max(-9,v);
+            const target=((held.L?1:0)-(held.R?1:0))*.55/(1+Math.abs(v)/18);
+            steer+=(target-steer)*Math.min(1,8*d);
+            h+=v/2.79*Math.tan(steer)*d;
+            const fx=Math.sin(h),fz=Math.cos(h),p=car.position;
+            const nx=p.x+fx*v*d,nz=p.z+fz*v*d;
+            const hit=Math.abs(nx)>950||Math.abs(nz)>950||solids.some(s=>[-1.6,1.6].some(o=>Math.abs(nx+fx*o-s[0])<s[2]+1&&Math.abs(nz+fz*o-s[1])<s[2]+1));
+            if(hit)v*=-.25;else{p.x=nx;p.z=nz}
+            car.rotation.y=h;
+            for(const {w,front} of wheels){w.rotation.x+=v*d/.36;if(front)w.rotation.y=steer}
+            const [back,up]=[[7.5,2.8],[12,5],[-.3,1.75]][view];
+            want.set(p.x-fx*back,up,p.z-fz*back);
+            if(view==2)cam.position.copy(want);else cam.position.lerp(want,1-Math.exp(-7*d));
+            cam.lookAt(p.x+fx*5,1.1,p.z+fz*5);
+            sun.position.copy(p).addScaledVector(sunDir,80);sun.target.position.copy(p);
+            if(wheels.length)$('hud').textContent=Math.round(Math.abs(v)*3.6)+' km/h';
+            ren.render(scene,cam);
+          });
           </script>
           EOF
       - run: gradle assembleDebug
       - uses: actions/upload-artifact@v4
         with:
-          name: BlockDodge-apk
+          name: OpenDrive-apk
           path: app/build/outputs/apk/debug/app-debug.apk
