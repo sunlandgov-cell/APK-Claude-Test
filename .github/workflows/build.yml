@@ -1,0 +1,101 @@
+name: Build APK
+on: [push, workflow_dispatch]
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+      - name: Write the game
+        run: |
+          mkdir -p app/src/main/java/com/game/dodge app/src/main/assets
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' }
+          android {
+              namespace 'com.game.dodge'
+              compileSdk 34
+              defaultConfig { applicationId 'com.game.dodge'; minSdk 24; targetSdk 34; versionCode 1; versionName '1.0' }
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <application android:label="Block Dodge" android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
+              <activity android:name=".MainActivity" android:exported="true" android:screenOrientation="portrait">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/java/com/game/dodge/MainActivity.java <<'EOF'
+          package com.game.dodge;
+          import android.app.Activity;
+          import android.os.Bundle;
+          import android.webkit.WebView;
+          public class MainActivity extends Activity {
+              @Override protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  WebView w = new WebView(this);
+                  w.getSettings().setJavaScriptEnabled(true);
+                  w.loadUrl("file:///android_asset/index.html");
+                  setContentView(w);
+              }
+          }
+          EOF
+
+          cat > app/src/main/assets/index.html <<'EOF'
+          <meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+          <body style="margin:0;overflow:hidden;touch-action:none"><canvas id="c"></canvas>
+          <script>
+          const c=document.getElementById('c'),g=c.getContext('2d');
+          let W,H,x,blocks,score,best=0,over=true,t=0,last=0;
+          function size(){W=c.width=innerWidth;H=c.height=innerHeight;x=W/2}
+          function start(){blocks=[];score=0;t=0;over=false}
+          function move(e){x=e.touches[0].clientX}
+          addEventListener('touchstart',e=>{if(over)start();move(e)});
+          addEventListener('touchmove',move);
+          addEventListener('resize',size);
+          function loop(now){
+            const d=Math.min((now-last)/1000,0.05);last=now;
+            g.fillStyle='#123c4a';g.fillRect(0,0,W,H);
+            const y=H-110;
+            if(!over){
+              score+=d;t-=d;
+              if(t<0){t=Math.max(0.22,0.7-score/80);blocks.push({x:Math.random()*(W-50),y:-50})}
+              for(const b of blocks){
+                b.y+=(260+score*9)*d;
+                if(b.y+50>y-18&&b.y<y+18&&x+18>b.x&&x-18<b.x+50){over=true;best=Math.max(best,score)}
+              }
+              blocks=blocks.filter(b=>b.y<H);
+            }
+            g.fillStyle='#ff7a59';for(const b of blocks||[])g.fillRect(b.x,b.y,50,50);
+            g.fillStyle='#ffe66d';g.beginPath();g.arc(x,y,20,0,7);g.fill();
+            g.fillStyle='#fff';g.textAlign='center';g.font='bold 32px sans-serif';
+            g.fillText(Math.floor(score||0),W/2,60);
+            if(over){g.fillText('Tap to play',W/2,H/2);g.font='20px sans-serif';g.fillText('Drag to dodge. Best: '+Math.floor(best),W/2,H/2+40)}
+            requestAnimationFrame(loop);
+          }
+          size();requestAnimationFrame(loop);
+          </script>
+          EOF
+      - run: gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BlockDodge-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
